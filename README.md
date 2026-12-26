@@ -36,12 +36,40 @@ See [action/README.md](action/README.md) for Action and CLI usage
    shows you the draft, and only creates it after you approve. The issue is labelled
    `docgrity` and `docgrity:<type>`.
 
-## Zero cost, zero keys
+## Language models: no API keys required
 
 - All LLM calls go through **your own GitHub Copilot subscription** via the VS Code
-  Language Model API. No API keys, no servers, no telemetry.
+  Language Model API. Docgrity does not ask you to provide a model API key.
 - Issue creation uses VS Code's built-in GitHub sign-in.
 - Candidate selection is local TF-IDF — the LLM only sees the top pairs.
+
+## Optional Sentry tracing (off by default)
+
+Docgrity can send operational traces to a Sentry project, but only when all three
+conditions are met: `docgrity.telemetry.enabled` is `true`, a Sentry DSN is
+configured in your **user settings**, and VS Code telemetry is enabled. No DSN is
+shipped with the extension. You can disable tracing either in Docgrity's setting or
+by turning off VS Code telemetry; the extension stops creating spans immediately.
+Changing the DSN takes effect after reloading the Extension Host.
+
+Traces contain only allowlisted operation names, assessment kind, model provider and
+family labels, success/failure stage, duration, and aggregate document/pair/finding/
+error counts. The Sentry SDK's default integrations are disabled and its runtime is
+bundled with the extension. Docgrity does not send prompts, document or response
+content, document paths, finding details, workspace/repository identifiers, model
+opaque IDs, raw exception messages or stacks, user data, breadcrumbs, HTTP request
+data, or trace-propagation headers. The Sentry destination receives no GenAI input
+or output attributes.
+
+The VS Code Language Model API does not provide usage counts on Docgrity's request
+path. Docgrity does not call `countTokens()` for telemetry and records neither token
+counts nor token-cost estimates. In `no-agent` mode, an opt-in ordinary scan span may
+be recorded, but there are no `gen_ai.chat` spans because no model request occurs.
+Docgrity does not invoke model tools.
+
+To configure Sentry, add `docgrity.telemetry.sentryDsn` to VS Code user settings,
+then explicitly enable `docgrity.telemetry.enabled`. Do not put a DSN in a workspace
+settings file or commit it to a repository.
 
 ## Modes: report-only vs report + issues
 
@@ -173,3 +201,5 @@ npm run compile
 | `docgrity.exclude` | `**/{node_modules,…}/**` | Excluded paths |
 | `docgrity.maxFiles` / `docgrity.maxPairs` | 200 / 25 | Scan caps |
 | `docgrity.thresholds.*` | 0.75 / 0.7 / 0.6 | Confidence gates per finding type |
+| `docgrity.telemetry.enabled` | `false` | Explicit opt-in; also requires VS Code telemetry to be enabled and a DSN |
+| `docgrity.telemetry.sentryDsn` | `""` | Your Sentry project DSN; keep it in user settings, not workspace settings |

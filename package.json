@@ -1,7 +1,7 @@
 {
   "name": "docgrity",
   "displayName": "Docgrity — Doc Integrity for Repos",
-  "description": "Finds contradictions, duplicates and open questions across your repository's markdown docs, and raises GitHub issues to get them fixed. Uses your own Copilot subscription — no keys, no servers.",
+  "description": "Finds contradictions, duplicates and open questions across repository markdown docs. Uses VS Code language models; optional Sentry traces are off by default.",
   "version": "0.1.4",
   "publisher": "ujjavala",
   "private": true,
@@ -142,6 +142,16 @@
           "default": 25,
           "description": "Maximum candidate document pairs assessed per scan."
         },
+        "docgrity.telemetry.enabled": {
+          "type": "boolean",
+          "default": false,
+          "description": "Explicitly opt in to privacy-filtered Sentry traces. Tracing also requires VS Code telemetry to be enabled and a Sentry DSN to be configured."
+        },
+        "docgrity.telemetry.sentryDsn": {
+          "type": "string",
+          "default": "",
+          "description": "Sentry project DSN for opt-in operational traces. Configure it in your user settings; changing the DSN requires reloading the Extension Host."
+        },
         "docgrity.model.vendor": {
           "type": "string",
           "default": "copilot",
@@ -171,7 +181,7 @@
     }
   },
   "scripts": {
-    "compile": "tsc -p ./",
+    "compile": "tsc -p ./ && esbuild ./src/extension.ts --bundle --platform=node --format=cjs --target=node20 --external:vscode --outfile=out/extension.js --sourcemap",
     "watch": "tsc -watch -p ./",
     "test": "vitest run",
     "test:watch": "vitest",
@@ -180,7 +190,12 @@
   "devDependencies": {
     "@types/node": "^22.0.0",
     "@types/vscode": "^1.95.0",
+    "esbuild": "^0.28.2",
     "typescript": "^5.6.0",
-    "vitest": "^3.2.7"
+    "vitest": "4.1.12"
+  },
+  "dependencies": {
+    "@opentelemetry/api": "1.9.1",
+    "@sentry/node": "10.57.0"
   }
 }

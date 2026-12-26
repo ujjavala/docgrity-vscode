@@ -4,6 +4,7 @@
  */
 import * as vscode from 'vscode';
 import * as crypto from 'node:crypto';
+import type { Span } from '@sentry/node';
 import { collectCorpus, Doc } from './corpus';
 import { selectCandidatePairs } from './candidates';
 import { assessContradiction, assessDuplicate, assessOpenQuestions, assessPair, OpenQuestion } from '../agents/assess';
@@ -13,6 +14,7 @@ import { potentialOwner } from '../github/owners';
 import { verifyExcerpts } from '../core/verify';
 import { hasOpenQuestionSignals, mapLimit } from '../core/prefilter';
 import { log } from '../log';
+import { withScanTrace } from '../telemetry';
 
 /** Bounded parallelism for LLM assessments — keeps the UI responsive and stays
  * well under provider rate limits while roughly 4x-ing scan throughput. */
@@ -28,10 +30,22 @@ function verify(excerpts: { excerpt: string }[], docs: Doc[]): boolean {
   return ok;
 }
 
-export async function runScan(
+export function runScan(
   store: FindingStore,
   progress: vscode.Progress<{ message?: string }>,
   token: vscode.CancellationToken
+): Promise<{ findings: number; docs: number; pairs: number; errors: number }> {
+  const engine = vscode.workspace.getConfiguration('docgrity').get<string>('engine', 'ai');
+  return withScanTrace(engine === 'no-agent' ? 'no-agent' : 'ai', (span) =>
+    executeScan(store, progress, token, span)
+  );
+}
+
+async function executeScan(
+  store: FindingStore,
+  progress: vscode.Progress<{ message?: string }>,
+  token: vscode.CancellationToken,
+  scanSpan?: Span
 ): Promise<{ findings: number; docs: number; pairs: number; errors: number }> {
   const cfg = vscode.workspace.getConfiguration('docgrity');
   const maxPairs = cfg.get<number>('maxPairs', 25);
@@ -85,7 +99,7 @@ export async function runScan(
     }
     if (checkDup && checkCon) {
       // Combined single-call assessment: the model reads the pair once.
-      const pair = await assessPair(a, b, token);
+      const pair = await assessPair(a, b, token, scanSpan);
       const dup = { output: pair.output.duplicate, model: pair.model, promptVersion: pair.promptVersion };
       const con = { output: pair.output.contradiction, model: pair.model, promptVersion: pair.promptVersion };
       const df = await duplicateFinding(dup, a, b, tDup);
@@ -95,11 +109,11 @@ export async function runScan(
       return out;
     }
     if (checkDup) {
-      const df = await duplicateFinding(await assessDuplicate(a, b, token), a, b, tDup);
+      const df = await duplicateFinding(await assessDuplicate(a, b, token, scanSpan), a, b, tDup);
       if (df) out.push(df);
     }
     if (checkCon) {
-      const cf = await contradictionFinding(await assessContradiction(a, b, token), a, b, tCon);
+      const cf = await contradictionFinding(await assessContradiction(a, b, token, scanSpan), a, b, tCon);
       if (cf) out.push(cf);
     }
     return out;
@@ -125,7 +139,7 @@ export async function runScan(
       if (token.isCancellationRequested) return null;
       j++;
       progress.report({ message: `Open questions ${j}/${oqDocs.length}: ${doc.relPath}` });
-      const oq = heuristic ? heuristicOpenQuestions(doc) : await assessOpenQuestions(doc, token);
+      const oq = heuristic ? heuristicOpenQuestions(doc) : await assessOpenQuestions(doc, token, scanSpan);
       const kept: OpenQuestion[] = oq.output.questions.filter(
         (q: OpenQuestion) => q.confidence >= tOq && verify([q], [doc])
       );

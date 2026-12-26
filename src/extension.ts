@@ -8,6 +8,7 @@ import { runScan } from './scanner/scan';
 import { raiseIssue } from './github/issues';
 import { selectModelCommand } from './agents/selectModel';
 import { initLog, log } from './log';
+import { initTelemetry, stopTelemetry } from './telemetry';
 
 function issuesEnabled(): boolean {
   return (
@@ -18,6 +19,7 @@ function issuesEnabled(): boolean {
 
 export function activate(context: vscode.ExtensionContext): void {
   initLog(context);
+  initTelemetry(context);
   log.info(`Docgrity activated (v${context.extension.packageJSON.version})`);
   const store = new FindingStore(context.workspaceState);
   const tree = new FindingsTree(store);
@@ -163,5 +165,5 @@ async function pickFinding(store: FindingStore): Promise<Finding | undefined> {
 }
 
 export function deactivate(): void {
-  // Nothing to clean up: all disposables are registered on the extension context.
+  stopTelemetry();
 }

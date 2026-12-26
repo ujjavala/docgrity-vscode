@@ -14,6 +14,14 @@ import {
   validateEvidence,
   SEVERITIES,
 } from '../core/json';
+import type { Span } from '@sentry/node';
+import {
+  markModelRequestFailure,
+  recordAiRequestMetrics,
+  recordLanguageModel,
+  withModelSpan,
+  type AssessmentKind,
+} from '../telemetry';
 
 export type { Evidence } from '../core/json';
 
@@ -52,24 +60,60 @@ export async function completeJson<T>(opts: {
   prompt: string;
   validate: (raw: any) => T;
   token: vscode.CancellationToken;
+  assessment: AssessmentKind;
+  parentSpan?: Span;
 }): Promise<{ output: T; model: string }> {
-  const model = await pickModel();
-  const messages = [
-    vscode.LanguageModelChatMessage.Assistant(opts.system),
-    vscode.LanguageModelChatMessage.User(opts.prompt),
-  ];
-  const started = Date.now();
-  const response = await model.sendRequest(messages, {}, opts.token);
-  let text = '';
-  for await (const chunk of response.text) text += chunk;
-  try {
-    const output = opts.validate(extractJson(text));
-    log.trace(`LLM response validated (model=${model.id}, ${Date.now() - started}ms)`);
-    return { output, model: model.id };
-  } catch (err) {
-    log.warn(`LLM response rejected (model=${model.id}): ${(err as Error).message}`);
-    throw err;
-  }
+  return withModelSpan(opts.assessment, opts.parentSpan, async (span) => {
+    let model: vscode.LanguageModelChat;
+    try {
+      model = await pickModel();
+      recordLanguageModel(span, model);
+    } catch (err) {
+      markModelRequestFailure(span, 'model_selection', opts.token.isCancellationRequested);
+      throw err;
+    }
+
+    const messages = [
+      vscode.LanguageModelChatMessage.Assistant(opts.system),
+      vscode.LanguageModelChatMessage.User(opts.prompt),
+    ];
+    const started = Date.now();
+    let response: vscode.LanguageModelChatResponse;
+    let text = '';
+    let requestStatus: 'success' | 'error' | 'cancelled' = 'error';
+    const requestStarted = Date.now();
+    try {
+      try {
+        response = await model.sendRequest(messages, {}, opts.token);
+      } catch (err) {
+        markModelRequestFailure(span, 'send_request', opts.token.isCancellationRequested);
+        throw err;
+      }
+
+      try {
+        for await (const chunk of response.text) text += chunk;
+      } catch (err) {
+        markModelRequestFailure(span, 'stream_response', opts.token.isCancellationRequested);
+        throw err;
+      }
+      requestStatus = 'success';
+    } finally {
+      if (requestStatus === 'error' && opts.token.isCancellationRequested) {
+        requestStatus = 'cancelled';
+      }
+      recordAiRequestMetrics(requestStatus, Date.now() - requestStarted);
+    }
+
+    try {
+      const output = opts.validate(extractJson(text));
+      log.trace(`LLM response validated (model=${model.id}, ${Date.now() - started}ms)`);
+      return { output, model: model.id };
+    } catch (err) {
+      markModelRequestFailure(span, 'response_validation');
+      log.warn(`LLM response rejected (model=${model.id}): ${(err as Error).message}`);
+      throw err;
+    }
+  });
 }
 
 function pairPrompt(a: Doc, b: Doc): string {
@@ -104,12 +148,14 @@ function validateContradiction(o: any) {
  * model reads the same two documents once instead of twice, halving pair
  * latency and token cost with the same rules and output contracts.
  */
-export async function assessPair(a: Doc, b: Doc, token: vscode.CancellationToken) {
+export async function assessPair(a: Doc, b: Doc, token: vscode.CancellationToken, parentSpan?: Span) {
   const p = PROMPTS.pair;
   const { output, model } = await completeJson({
     system: p.system,
     prompt: pairPrompt(a, b),
     token,
+    assessment: 'pair',
+    parentSpan,
     validate: (o) => ({
       duplicate: validateDuplicate(o.duplicate ?? {}),
       contradiction: validateContradiction(o.contradiction ?? {}),
@@ -118,34 +164,40 @@ export async function assessPair(a: Doc, b: Doc, token: vscode.CancellationToken
   return { output, model, promptVersion: p.version };
 }
 
-export async function assessDuplicate(a: Doc, b: Doc, token: vscode.CancellationToken) {
+export async function assessDuplicate(a: Doc, b: Doc, token: vscode.CancellationToken, parentSpan?: Span) {
   const p = PROMPTS.duplicate;
   const { output, model } = await completeJson({
     system: p.system,
     prompt: pairPrompt(a, b),
     token,
+    assessment: 'duplicate',
+    parentSpan,
     validate: validateDuplicate,
   });
   return { output, model, promptVersion: p.version };
 }
 
-export async function assessContradiction(a: Doc, b: Doc, token: vscode.CancellationToken) {
+export async function assessContradiction(a: Doc, b: Doc, token: vscode.CancellationToken, parentSpan?: Span) {
   const p = PROMPTS.contradiction;
   const { output, model } = await completeJson({
     system: p.system,
     prompt: pairPrompt(a, b),
     token,
+    assessment: 'contradiction',
+    parentSpan,
     validate: validateContradiction,
   });
   return { output, model, promptVersion: p.version };
 }
 
-export async function assessOpenQuestions(doc: Doc, token: vscode.CancellationToken) {
+export async function assessOpenQuestions(doc: Doc, token: vscode.CancellationToken, parentSpan?: Span) {
   const p = PROMPTS.open_question;
   const { output, model } = await completeJson({
     system: p.system,
     prompt: `Document path: ${doc.relPath}\n\nDocument content:\n${doc.text.slice(0, 12000)}`,
     token,
+    assessment: 'open_question',
+    parentSpan,
     validate: (o) => ({
       questions: (Array.isArray(o.questions) ? o.questions : [])
         .map(
@@ -178,6 +230,7 @@ export async function draftIssue(
       .map((e) => `- [${e.sourceLabel}] "${e.excerpt}"`)
       .join('\n')}\nPotential owners: ${finding.potentialOwners.join(', ') || 'unknown'}`,
     token,
+    assessment: 'issue_draft',
     validate: (o) => ({
       title: str(o.title).slice(0, 200) || 'Docgrity finding',
       body: str(o.body).slice(0, 20000),
